@@ -1,0 +1,95 @@
+name: Windows build, test and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    timeout-minutes: 60
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Tests (source, on Windows)
+        run: python -m pytest -q tests
+
+      - name: Build the app
+        working-directory: packaging
+        run: pyinstaller deidentify.spec --noconfirm --distpath ..\dist --workpath ..\build
+
+      - name: Test the built app offline (no Python, network blocked)
+        shell: pwsh
+        env:
+          DEID_PASSWORD: ci-password-123
+        run: |
+          python tests\make_fixtures.py ci_in
+          # Block all of the app's outbound traffic: it must work fully offline.
+          $exe = (Resolve-Path "dist\ClientDeidentifier\ClientDeidentifier.exe").Path
+          New-NetFirewallRule -DisplayName "deid-offline" -Direction Outbound -Program $exe -Action Block | Out-Null
+          $p = Start-Process -FilePath $exe `
+                -ArgumentList @('deidentify', '"ci_in\Dunstan, Greg & Linda"', '--out', 'ci_out', '--vault', 'ci.vault', '--report', 'report.json') `
+                -Wait -PassThru -NoNewWindow
+          Write-Host "exit code $($p.ExitCode)"
+          if (!(Test-Path report.json)) { throw "the app wrote no report" }
+          python tests\check_build.py report.json
+
+      - name: Check PDF & photo reading in the built app
+        shell: pwsh
+        run: |
+          $dir = "dist\ClientDeidentifier\_internal"
+          foreach ($d in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            if (!(Test-Path "$dir\$d")) { throw "VC++ runtime $d is not bundled" }
+          }
+          $p = Start-Process -FilePath "dist\ClientDeidentifier\ClientDeidentifier.exe" `
+                -ArgumentList @('readercheck', '--report', 'readercheck.json') -Wait -PassThru -NoNewWindow
+          Get-Content readercheck.json -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "reader check failed" }
+
+      - name: Open the app window (smoke test)
+        shell: pwsh
+        env:
+          DEID_SMOKE: ${{ github.workspace }}\smoke.txt
+          DEID_VAULT: ${{ github.workspace }}\smoke.vault
+        run: |
+          $p = Start-Process -FilePath "dist\ClientDeidentifier\ClientDeidentifier.exe" -PassThru
+          if (-not $p.WaitForExit(120000)) { Write-Host "STILL RUNNING AFTER 120s"; Stop-Process -Id $p.Id -Force }
+          Write-Host "---- app.log"; Get-Content "$env:APPDATA\NxtLayr De-identifier\app.log" -ErrorAction SilentlyContinue
+          Write-Host "---- smoke"; Get-Content smoke.txt -ErrorAction SilentlyContinue
+          if (!(Select-String -Path smoke.txt -Pattern '"lock":true' -Quiet)) { throw "window did not load" }
+          if (!(Select-String -Path smoke.txt -Pattern '"bridge":true' -Quiet)) { throw "window cannot reach the app" }
+
+      - name: Make installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $env:APP_VERSION = "0.1.$env:GITHUB_RUN_NUMBER"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\installer.iss
+
+      # The website links to releases/latest/download/ClientDeidentifier-Setup.exe,
+      # so every release carries a copy under that fixed name.
+      - name: Publish the installer as the latest release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v0.1.$env:GITHUB_RUN_NUMBER"
+          $file = (Get-ChildItem dist\ClientDeidentifier-Setup-*.exe | Select-Object -First 1).FullName
+          Copy-Item $file dist\ClientDeidentifier-Setup.exe
+          gh release create $tag $file dist\ClientDeidentifier-Setup.exe --title "Client De-identifier $tag" --notes "Windows 10 and 11 installer. Built and tested offline from $env:GITHUB_SHA." --target $env:GITHUB_SHA --latest
+          if ($LASTEXITCODE -ne 0) { throw "could not publish the installer" }

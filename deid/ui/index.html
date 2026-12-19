@@ -1,0 +1,939 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Client De-identifier</title>
+<style>
+  /* Tokens. NxtLayr AI palette: charcoal and paper, teal as the one signal. Fonts are Windows' own (Georgia, Segoe UI Variable, Consolas): nothing is downloaded. */
+  :root {
+    --paper: #F8F7F4; --surface: #FFFFFF; --ink: #111111; --slate: #555555; --line: #E2E0DB; --line-strong: #CFCCC6;
+    --act: #126F80; --act-hover: #0F5E6C; --act-soft: #E7F3F5; --on-act: #FFFFFF;
+    --rail: #0E0E0E; --rail-ink: #B3B1AD; --rail-hi: #FFFFFF; --rail-sel: #1F2A2C;
+    --marker: #1B92A7; --marker-ink: #FFFFFF;
+    --ok: #3E6B52; --ok-soft: #E6EEE5; --warn: #7F5A12; --warn-soft: #F5EEDB; --bad: #A5352A; --bad-soft: #F7E7E3;
+    --display: Georgia, Cambria, "Times New Roman", serif;
+    --text: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: Consolas, "Cascadia Mono", ui-monospace, Menlo, monospace;
+    --r-sm: 6px; --r-md: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #111111; --surface: #1A1A1A; --ink: #F2F1EE; --slate: #B3B1AD; --line: #2C2C2C; --line-strong: #3A3A3A;
+      --act: #6EBDCA; --act-hover: #8FD0DA; --act-soft: #173238; --on-act: #0E0E0E;
+      --rail: #080808; --rail-ink: #B3B1AD; --rail-hi: #FFFFFF; --rail-sel: #1F2A2C;
+      --marker: #1B92A7; --marker-ink: #FFFFFF;
+      --ok: #9CC7A8; --ok-soft: #27372C; --warn: #DDBE7A; --warn-soft: #3A3322; --bad: #E9A79C; --bad-soft: #3D2723;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--paper); color: var(--ink); font: 15px/1.55 var(--text); -webkit-font-smoothing: antialiased; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+  /* App frame: deep green rail + work area */
+  .app { display: grid; grid-template-columns: 236px 1fr; min-height: 100vh; }
+  .app.locked { grid-template-columns: 1fr; }
+  .app.locked .rail { display: none; }
+  .rail { background: var(--rail); color: var(--rail-ink); display: flex; flex-direction: column; padding: 20px 14px; position: sticky; top: 0; height: 100vh; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 22px; color: var(--rail-hi); }
+  .brand b { font: 600 15px/1.2 var(--display); letter-spacing: .1px; }
+  .brand small { display: block; font-size: 12px; color: var(--rail-ink); font-weight: 400; }
+  .brand .logo { height: 26px; width: auto; display: block; margin-bottom: 4px; }
+  .lock .brand { color: var(--ink); }
+  .lock .brand .logo-dark { background: #0E0E0E; border-radius: 8px; padding: 6px 10px; height: 38px; }
+  .mark { width: 30px; height: 30px; border-radius: 8px; background: var(--marker); display: grid; place-items: center; flex: none; }
+  .mark svg { width: 18px; height: 18px; }
+  .rail nav { display: flex; flex-direction: column; gap: 2px; }
+  .rail nav .sep { height: 1px; background: rgba(255,255,255,.08); margin: 10px 8px; }
+  .rail nav button { display: flex; align-items: center; gap: 10px; text-align: left; background: none; border: 0; color: var(--rail-ink); padding: 9px 10px; border-radius: var(--r-sm); cursor: pointer; }
+  .rail nav button svg { width: 18px; height: 18px; flex: none; opacity: .85; }
+  .rail nav button:hover { color: var(--rail-hi); background: rgba(255,255,255,.04); }
+  .rail nav button[aria-current="page"] { background: var(--rail-sel); color: var(--rail-hi); font-weight: 600; box-shadow: inset 3px 0 0 var(--marker); }
+  .rail .foot { margin-top: auto; padding: 12px 8px 0; border-top: 1px solid rgba(255,255,255,.08); font-size: 13px; }
+  .keystat { display: flex; align-items: flex-start; gap: 8px; background: none; border: 0; color: var(--rail-ink); padding: 6px 0; text-align: left; cursor: default; width: 100%; }
+  .keystat[data-backup] { cursor: pointer; }
+  .keystat[data-backup]:hover { color: var(--rail-hi); }
+  .keystat i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-top: 6px; flex: none; }
+  .keystat.need i { background: var(--marker); }
+  .keystat span { display: block; }
+  .rail .offline { color: var(--rail-ink); opacity: .8; margin-top: 6px; display: flex; gap: 8px; align-items: center; }
+
+  main { padding: 34px 44px 60px; max-width: 920px; width: 100%; }
+  .view[hidden] { display: none !important; }
+  h1, h2, h3 { font-family: var(--display); color: var(--ink); }
+  .page-title { font-size: 28px; line-height: 1.2; font-weight: 600; margin: 0 0 6px; letter-spacing: -.2px; }
+  h2 { font-size: 19px; font-weight: 600; margin: 0 0 6px; }
+  h3 { font-size: 15.5px; font-weight: 600; margin: 0 0 4px; }
+  .lead { color: var(--slate); margin: 0 0 24px; max-width: 62ch; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 22px 24px; }
+  .panel + .panel { margin-top: 16px; }
+  .hint { font-size: 13px; color: var(--slate); }
+
+  /* Steps: only on the two flows, which really are sequences */
+  .steps { display: flex; gap: 0; list-style: none; padding: 0; margin: 0 0 22px; font-size: 13px; color: var(--slate); }
+  .steps li { display: flex; align-items: center; gap: 8px; }
+  .steps li + li::before { content: ""; width: 28px; height: 1px; background: var(--line-strong); margin: 0 10px; }
+  .steps b { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11.5px; border: 1px solid var(--line-strong); font-weight: 600; }
+  .steps [aria-current="step"] { color: var(--ink); font-weight: 600; }
+  .steps [aria-current="step"] b { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .steps .done b { background: var(--act-soft); color: var(--act); border-color: transparent; }
+
+  /* Buttons */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--line-strong); background: var(--surface); padding: 8px 15px; border-radius: var(--r-sm); cursor: pointer; font-weight: 500; transition: background .12s, border-color .12s; }
+  .btn:hover { border-color: var(--slate); }
+  .btn.primary { background: var(--act); color: var(--on-act); border-color: var(--act); font-weight: 600; }
+  .btn.primary:hover { background: var(--act-hover); border-color: var(--act-hover); }
+  .btn.big { padding: 11px 22px; font-size: 15.5px; }
+  .btn.quiet { border-color: transparent; background: none; color: var(--act); padding-left: 6px; padding-right: 6px; }
+  .btn[disabled] { opacity: .4; cursor: not-allowed; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .spacer { flex: 1; }
+
+  /* The signature: stand-ins look like marker-pen swaps, in a fixed-width face because they must stay exact. */
+  .chip { font-family: var(--mono); font-size: 14px; background: var(--marker); color: var(--marker-ink); padding: 1px 7px; border-radius: 3px; white-space: nowrap; }
+  .gone { color: var(--slate); text-decoration: line-through; text-decoration-thickness: 2px; text-decoration-color: color-mix(in srgb, var(--ink) 55%, transparent); }
+
+  /* Home */
+  .hero { display: grid; grid-template-columns: 1.05fr .95fr; gap: 28px; align-items: center; margin-bottom: 28px; }
+  .hero h1 { font-size: 32px; line-height: 1.15; font-weight: 600; letter-spacing: -.4px; margin: 0 0 10px; }
+  .hero p { color: var(--slate); margin: 0; max-width: 46ch; }
+  .swap { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 16px 18px; display: grid; grid-template-columns: auto auto 1fr; gap: 10px 12px; align-items: center; font-size: 14px; }
+  .swap .k { color: var(--slate); font-size: 12.5px; }
+  .swap .to { color: var(--slate); }
+  .swap .cap { grid-column: 1 / -1; font-size: 12.5px; color: var(--slate); border-top: 1px solid var(--line); padding-top: 10px; margin-top: 2px; }
+  .tasks { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .task { text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 22px; cursor: pointer; display: grid; gap: 6px; transition: border-color .12s, box-shadow .12s; }
+  .task:hover { border-color: var(--act); box-shadow: 0 0 0 3px var(--act-soft); }
+  .task .when { font-size: 13px; color: var(--act); font-weight: 600; }
+  .task h3 { font-size: 18px; margin: 0; }
+  .task p { margin: 0; color: var(--slate); font-size: 14px; }
+  .task .go { margin-top: 8px; font-weight: 600; color: var(--act); font-size: 14px; }
+
+  /* Choosing files */
+  .drop { border: 1.5px dashed var(--line-strong); border-radius: var(--r-md); padding: 34px 20px; text-align: center; color: var(--slate); background: var(--paper); transition: background .12s, border-color .12s; }
+  .drop.over { border-color: var(--act); background: var(--act-soft); }
+  .drop svg { width: 34px; height: 34px; color: var(--slate); margin-bottom: 8px; }
+  .drop .big-line { color: var(--ink); font-weight: 600; margin: 0 0 4px; }
+  .chosen { list-style: none; padding: 0; margin: 14px 0 0; }
+  .chosen li { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+  .chosen li .ico { width: 30px; height: 30px; border-radius: var(--r-sm); background: var(--act-soft); color: var(--act); display: grid; place-items: center; flex: none; }
+  .chosen li .ico svg { width: 16px; height: 16px; }
+  .chosen li .x { margin-left: auto; background: none; border: 0; color: var(--slate); cursor: pointer; font-size: 20px; line-height: 1; padding: 4px 8px; border-radius: var(--r-sm); }
+  .chosen li .x:hover { background: var(--paper); color: var(--ink); }
+
+  .progress { margin-top: 16px; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--act); transition: width .3s; }
+  .bar.indeterminate i { width: 30%; animation: slide 1.2s infinite ease-in-out; }
+  @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+  .progress p { color: var(--slate); font-size: 13px; margin: 8px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Review */
+  .group { margin-top: 26px; }
+  .group > h3 { display: flex; align-items: baseline; gap: 8px; }
+  .group > h3 .n { font: 500 12.5px var(--text); color: var(--slate); }
+  .group > .hint { margin: 0 0 8px; }
+  .group .panel { padding: 0 6px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 11px 10px; border-top: 1px solid var(--line); vertical-align: top; text-align: left; }
+  tr:first-child > td, tr:first-child > th { border-top: 0; }
+  th { font-weight: 600; font-size: 13px; color: var(--slate); }
+  td.chk { width: 38px; }
+  input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--act); margin: 2px 0 0; }
+  td.real { font-weight: 600; word-break: break-word; }
+  td.arrow { color: var(--slate); width: 26px; padding-top: 13px; }
+  td.pseudo { width: 40%; }
+  td.pseudo input { width: 100%; padding: 4px 8px; border: 1px solid transparent; border-radius: 4px; background: var(--marker); color: var(--marker-ink); font-family: var(--mono); font-size: 14px; }
+  td.pseudo input:hover { border-color: var(--line-strong); }
+  td.pseudo input:focus { background: var(--surface); color: var(--ink); border-color: var(--act); outline: none; box-shadow: 0 0 0 3px var(--act-soft); }
+  td.pseudo select { width: 100%; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface); }
+  tr.off td.real { color: var(--slate); font-weight: 400; }
+  tr.off td.real .rt { text-decoration: line-through; }
+  tr.off td.pseudo input { background: transparent; color: var(--slate); border-color: var(--line); text-decoration: line-through; }
+  .meta { font-size: 12.5px; color: var(--slate); font-weight: 400; margin-top: 3px; }
+  .meta q { font-style: italic; quotes: "…" "…"; }
+  .tag { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-weight: 600; margin-left: 8px; vertical-align: 1px; }
+
+  /* Notes */
+  .note { border-radius: var(--r-sm); padding: 12px 16px; margin: 0 0 16px; border-left: 3px solid; }
+  .note.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+  .note.bad { background: var(--bad-soft); color: var(--bad); border-color: var(--bad); }
+  .note.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
+  .note p { margin: 0; }
+  .note:not(.warn):not(.bad):not(.ok) { background: var(--act-soft); border-color: var(--act); }
+  .note p + p { margin-top: 6px; }
+  .note .btn { color: var(--ink); }
+
+  .results { list-style: none; padding: 0; margin: 0; }
+  .results li { display: grid; grid-template-columns: 20px 1fr; gap: 10px; padding: 12px 4px; border-top: 1px solid var(--line); }
+  .results li:first-child { border-top: 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 7px; }
+  .dot.ok { background: var(--ok); } .dot.check { background: var(--marker); box-shadow: 0 0 0 1px var(--warn); } .dot.error { background: var(--bad); }
+  .results .name { font-weight: 600; word-break: break-word; }
+  .results .sub { font-size: 13px; color: var(--slate); word-break: break-word; }
+
+  /* Forms */
+  label.field { display: block; margin-top: 16px; }
+  [hidden] { display: none !important; }
+  label.field > span { display: block; font-weight: 600; margin-bottom: 5px; }
+  label.field > span.hint { font-weight: 400; margin: 6px 0 0; }
+  input.text, label.field input, label.field textarea, label.field select, .add-row select, .add-row input, table.edit input {
+    width: 100%; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface); }
+  input.text:focus, label.field input:focus, label.field textarea:focus, .add-row input:focus, .add-row select:focus, table.edit input:focus {
+    outline: none; border-color: var(--act); box-shadow: 0 0 0 3px var(--act-soft); }
+  label.field textarea { min-height: 120px; }
+  .sub-h { margin: 22px 0 2px; }
+  table.edit { margin: 10px 0 12px; }
+  table.edit td { border-top: 0; padding: 4px 8px 4px 0; }
+  table.edit th { border-top: 0; padding: 0 8px 4px 0; }
+  table.edit td.del { width: 44px; }
+  .add-row { display: grid; grid-template-columns: 210px 1fr auto; gap: 8px; }
+  .sticky { position: sticky; bottom: 0; background: linear-gradient(to bottom, transparent, var(--paper) 18px); padding: 26px 0 14px; margin-top: 10px; }
+
+  /* Lock screen */
+  .app.locked main { padding: 0; max-width: none; }
+  .lock-wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--rail); }
+  .lock { width: 100%; max-width: 440px; }
+  .lock .brand { justify-content: center; padding-bottom: 18px; }
+  .lock .panel { padding: 28px; }
+  .lock .lead { margin-bottom: 8px; }
+
+  @media (max-width: 820px) {
+    .app { grid-template-columns: 1fr; }
+    .rail { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; }
+    .rail nav { flex-direction: row; flex-wrap: wrap; }
+    .rail nav .sep, .rail .foot, .brand small { display: none; }
+    .brand { padding: 0 8px 0 0; }
+    main { padding: 22px 16px 40px; }
+    .hero, .tasks { grid-template-columns: 1fr; }
+    .add-row { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-swap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h13l-3-3M20 16H7l3 3"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h3"/></symbol>
+  <symbol id="i-in" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 15l2 2 4-4"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.3a3 3 0 0 1 0 5.4M17.5 14a5 5 0 0 1 3 5"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-drop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+</svg>
+
+<div class="app locked" id="app">
+  <aside class="rail">
+    <div class="brand">
+      <div><img class="logo" alt="NxtLayr AI" src="data:image/png;base64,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"><b>Client De-identifier</b><small>Free from NxtLayr AI</small></div>
+    </div>
+    <nav id="nav" hidden aria-label="Main">
+      <button data-go="home"><svg><use href="#i-home"/></svg>Home</button>
+      <button data-go="deid"><svg><use href="#i-out"/></svg>Remove details</button>
+      <button data-go="reid"><svg><use href="#i-in"/></svg>Put details back</button>
+      <div class="sep" role="presentation"></div>
+      <button data-go="clients"><svg><use href="#i-people"/></svg>Clients</button>
+      <button data-go="settings"><svg><use href="#i-gear"/></svg>Settings</button>
+    </nav>
+    <div class="foot">
+      <button class="keystat" id="keystat" type="button"><i></i><span><span id="keystat-text">Key file saved</span><span class="hint" data-backup-msg style="color:inherit"></span></span></button>
+      <div class="offline"><svg width="14" height="14"><use href="#i-lock"/></svg>Works offline</div>
+    </div>
+  </aside>
+
+  <main>
+  <!-- Lock -->
+  <section class="view" id="v-lock" hidden>
+    <div class="lock-wrap">
+      <div class="lock">
+        <div class="brand"><img class="logo logo-dark" alt="NxtLayr AI" src="data:image/png;base64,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"><div><b>Client De-identifier</b><small style="color:var(--slate)">Free from NxtLayr AI</small></div></div>
+        <div class="panel">
+          <h2 id="lock-title">Unlock</h2>
+          <p class="lead" id="lock-lead"></p>
+          <label class="field"><span>Password</span><input type="password" id="pw1" autocomplete="off"></label>
+          <label class="field" id="pw2-wrap" hidden><span>Type it again</span><input type="password" id="pw2" autocomplete="off"></label>
+          <p class="hint" id="caps" hidden style="margin-top:8px;color:var(--warn)">Caps Lock is on.</p>
+          <div class="note bad" id="lock-err" hidden style="margin-top:14px"><p></p></div>
+          <button class="btn primary big" id="lock-go" style="width:100%;margin-top:20px">Unlock</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Home -->
+  <section class="view" id="v-home" hidden>
+    <div class="note warn" id="backup-home" hidden><p><b>Back up your key file.</b> It has changed since your last backup. If this computer fails, real details can't be put back without one.</p>
+      <p style="margin-top:8px"><button class="btn" data-backup>Back up now</button> <span class="hint" data-backup-msg></span></p></div>
+    <div class="hero">
+      <div>
+        <h1>Claude sees stand-ins. Your clients stay on this computer.</h1>
+        <p>Swap names, birth dates, addresses, employers and ID numbers out before you upload. Swap them back into what Claude writes.</p>
+      </div>
+      <div class="swap" aria-label="Example of a swap">
+        <span class="gone">Margaret Ellison</span><span class="to">→</span><span><span class="chip">Joan Whitfield</span></span>
+        <span class="gone">17/06/1958</span><span class="to">→</span><span><span class="chip">06/1958</span></span>
+        <span class="gone">8 Harbour Rd, Victor Harbor</span><span class="to">→</span><span><span class="chip">[Address 1], SA</span></span>
+        <span class="gone">TFN 459 812 337</span><span class="to">→</span><span><span class="chip">[TFN 1]</span></span>
+        <span class="cap">Example only. Month and year of birth, the state and job titles are kept for the advice.</span>
+      </div>
+    </div>
+    <div class="note warn"><p><b>Please read: this tool is only an aid.</b> Using it doesn't make your use of client data with Claude, ChatGPT or any other AI tool secure or compliant. It can miss details, so a person must check every file before it's shared. Your firm stays responsible for client consent, confidentiality and its professional and privacy obligations, and nothing here is legal or compliance advice.</p></div>
+    <div class="note"><p><b>First time?</b> Add your firm's name, your advisers and your address under <button class="btn" data-go="settings" style="padding:2px 10px">Settings</button> so they're never swapped out.</p></div>
+    <div class="tasks">
+      <button class="task" data-go="deid">
+        <span class="when">Before Claude</span>
+        <h3>Remove client details</h3>
+        <p>Make a de-identified copy of a client's folder, ready to upload.</p>
+        <span class="go">Choose documents</span>
+      </button>
+      <button class="task" data-go="reid">
+        <span class="when">After Claude</span>
+        <h3>Put client details back</h3>
+        <p>Swap the real details into what Claude wrote, ready to send.</p>
+        <span class="go">Choose Claude's documents</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- De-identify: choose -->
+  <section class="view" id="v-deid" hidden>
+    <ol class="steps"><li aria-current="step"><b>1</b>Choose documents</li><li><b>2</b>Check what was found</li><li><b>3</b>Copies made</li></ol>
+    <h1 class="page-title">Remove client details</h1>
+    <p class="lead">Choose one client's documents: a whole folder or individual files. Word, Excel, PowerPoint, CSV, PDF, scans and photos all work. Your originals aren't changed.</p>
+    <div class="panel">
+      <div class="drop" id="deid-drop">
+        <svg><use href="#i-drop"/></svg>
+        <p class="big-line">Drag a client's folder or files here</p>
+        <p style="margin:0 0 14px">or</p>
+        <div class="row" style="justify-content:center">
+          <button class="btn" id="deid-folder">Choose a folder</button>
+          <button class="btn" id="deid-files">Choose files</button>
+        </div>
+      </div>
+      <ul class="chosen" id="deid-chosen"></ul>
+      <div class="progress" id="deid-progress" hidden><div class="bar"><i></i></div><p></p></div>
+      <div class="row" style="margin-top:20px">
+        <span class="hint">You'll check everything it finds before anything is changed.</span>
+        <span class="spacer"></span>
+        <button class="btn primary big" id="deid-scan" disabled>Find personal details</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- De-identify: review -->
+  <section class="view" id="v-review" hidden>
+    <ol class="steps"><li class="done"><b>1</b>Choose documents</li><li aria-current="step"><b>2</b>Check what was found</li><li><b>3</b>Copies made</li></ol>
+    <h1 class="page-title">Check what was found</h1>
+    <p class="lead" id="review-lead"></p>
+    <div id="review-notes"></div>
+    <div id="review-groups"></div>
+    <div class="group">
+      <h3>Anything it missed?</h3>
+      <p class="hint">Type it exactly as it appears in the document.</p>
+      <div class="add-row">
+        <select id="add-type">
+          <option value="PERSON">Name</option>
+          <option value="KNOWN">Known as (Nick, Tom, Johno…)</option>
+          <option value="DOB">Date of birth</option>
+          <option value="ADDRESS">Address</option>
+          <option value="EMPLOYER">Employer</option>
+          <option value="TFN">Tax file number</option>
+          <option value="NINO">National Insurance number</option>
+          <option value="LICENCE">Driver's / driving licence</option>
+          <option value="PASSPORT">Passport</option>
+          <option value="MEDICARE">Medicare number</option>
+          <option value="ACCOUNT">Account / member / pension number</option>
+          <option value="EMAIL">Email</option>
+          <option value="PHONE">Phone</option>
+        </select>
+        <input id="add-text" placeholder="e.g. Jasmine Ellison">
+        <button class="btn" id="add-go">Add</button>
+      </div>
+      <table id="added" style="margin-top:8px"></table>
+    </div>
+    <div class="sticky row">
+      <button class="btn" data-go="deid">Back</button>
+      <span class="spacer"></span>
+      <span class="hint" id="apply-hint"></span>
+      <button class="btn primary big" id="apply-go">Make de-identified copies</button>
+    </div>
+    <div class="progress" id="apply-progress" hidden><div class="bar"><i></i></div><p></p></div>
+  </section>
+
+  <!-- De-identify: done -->
+  <section class="view" id="v-deid-done" hidden>
+    <ol class="steps"><li class="done"><b>1</b>Choose documents</li><li class="done"><b>2</b>Check what was found</li><li aria-current="step"><b>3</b>Copies made</li></ol>
+    <h1 class="page-title" id="done-title">Copies made</h1>
+    <p class="lead" id="done-lead"></p>
+    <div id="done-notes"></div>
+    <div class="note warn" id="backup-done" hidden><p><b>Back up your key file now.</b> It now holds this client's key. Save the backup somewhere other than this computer, such as an encrypted USB stick.</p>
+      <p style="margin-top:8px"><button class="btn" data-backup>Back up now</button> <span class="hint" data-backup-msg></span></p></div>
+    <div class="panel"><ul class="results" id="done-list"></ul></div>
+    <div class="row" style="margin-top:20px">
+      <button class="btn primary big" id="done-open">Open the de-identified folder</button>
+      <span class="spacer"></span>
+      <button class="btn" data-go="home">Back to home</button>
+    </div>
+  </section>
+
+  <!-- Re-identify -->
+  <section class="view" id="v-reid" hidden>
+    <ol class="steps"><li aria-current="step" id="rs1"><b>1</b>Choose Claude's documents</li><li id="rs2"><b>2</b>Confirm the client</li><li id="rs3"><b>3</b>Details put back</li></ol>
+    <h1 class="page-title">Put client details back</h1>
+    <p class="lead">Choose the documents Claude wrote. You'll confirm which client each one is for, then the real details go back in. Claude's files aren't changed.</p>
+    <div class="panel">
+      <div class="drop" id="reid-drop">
+        <svg><use href="#i-drop"/></svg>
+        <p class="big-line">Drag Claude's documents here</p>
+        <p style="margin:0 0 14px">or</p>
+        <div class="row" style="justify-content:center">
+          <button class="btn" id="reid-files">Choose files</button>
+          <button class="btn" id="reid-folder">Choose a folder</button>
+        </div>
+      </div>
+      <ul class="chosen" id="reid-chosen"></ul>
+      <div class="row" style="margin-top:20px">
+        <span class="spacer"></span>
+        <button class="btn primary big" id="reid-go" disabled>Next: confirm the client</button>
+      </div>
+    </div>
+    <div class="panel" id="reid-confirm" hidden>
+      <h2>Confirm the client for each document</h2>
+      <p class="hint" style="margin-top:0">The real details of the client you pick go into the document. The wrong client would put someone else's details in it, so check each one.</p>
+      <div id="reid-confirm-notes"></div>
+      <table id="reid-table"></table>
+      <label class="row" style="margin-top:16px; gap:10px; cursor:pointer"><input type="checkbox" id="reid-checked">
+        <span>I've checked the client for each document</span></label>
+      <div class="progress" id="reid-progress" hidden><div class="bar"><i></i></div><p></p></div>
+      <div class="row" style="margin-top:16px"><span class="spacer"></span>
+        <button class="btn primary big" id="reid-apply" disabled>Put details back</button></div>
+    </div>
+    <div id="reid-result" hidden style="margin-top:16px">
+      <div id="reid-notes"></div>
+      <div class="panel"><ul class="results" id="reid-list"></ul></div>
+      <div class="row" style="margin-top:20px"><button class="btn primary big" id="reid-open">Open the folder</button></div>
+    </div>
+  </section>
+
+  <!-- Clients -->
+  <section class="view" id="v-clients" hidden>
+    <h1 class="page-title">Clients</h1>
+    <p class="lead">Each client's key: their real details and the stand-ins used for them. Keys are stored on this computer, locked with your password.</p>
+    <div class="panel"><table id="client-table"></table></div>
+    <div class="panel" id="key-panel" hidden>
+      <div class="row"><h2 id="key-title" style="margin:0"></h2><span class="spacer"></span>
+        <button class="btn" id="key-remove">Remove this client's key</button></div>
+      <p class="hint" id="key-sources"></p>
+      <table id="key-table"></table>
+    </div>
+  </section>
+
+  <!-- Settings -->
+  <section class="view" id="v-settings" hidden>
+    <h1 class="page-title">Settings</h1>
+    <p class="lead">Where files are saved, what to keep, what else to remove, and your key file.</p>
+    <div class="panel">
+      <h2>Folders and things to keep</h2>
+      <label class="field"><span>Save de-identified copies in</span><input id="s-out"></label>
+      <label class="field"><span>Save finished documents in</span><input id="s-reid"></label>
+      <label class="field"><span>Claude's working folder</span><input id="s-claude" placeholder="The one folder Claude is allowed to open">
+        <span class="hint">The app won't save finished documents or a copy of your key file in this folder, so Claude never sees real client details.</span>
+      </label>
+      <label class="field"><span>Always keep these</span>
+        <textarea id="s-allow" placeholder="One per line, e.g. Anthony Smith"></textarea>
+        <span class="hint">Your firm's own details go here, one per line: the firm's name, each adviser and staff member, your address, licence number and ABN or company number. Common funds, banks, platforms, HMRC, the ATO and Centrelink are already kept.</span>
+      </label>
+      <div class="row" style="margin-top:16px"><button class="btn primary" id="s-save">Save settings</button><span class="hint" id="s-saved"></span></div>
+    </div>
+    <div class="panel">
+      <h2>Always remove these</h2>
+      <p class="hint" style="margin-top:0">Anything else that should come out of every client's documents. Saved with your key and used from the next run.</p>
+      <h3 class="sub-h">Specific words</h3>
+      <p class="hint" style="margin-top:0">Exact text, such as a family trust, a business, a property or a pet's name.</p>
+      <table class="edit" id="s-terms"></table>
+      <button class="btn" id="s-term-add">Add a word</button>
+      <h3 class="sub-h">New kinds of detail</h3>
+      <p class="hint" style="margin-top:0">Removes whatever follows a label in your documents. For example, “Super member number” with the label “Member No” removes the number after “Member No:”. Separate several labels with commas.</p>
+      <table class="edit" id="s-fields"></table>
+      <button class="btn" id="s-field-add">Add a kind of detail</button>
+      <div class="row" style="margin-top:18px"><button class="btn primary" id="s-save2">Save</button><span class="hint" id="s-saved2"></span></div>
+    </div>
+    <div class="panel">
+      <h2>Your key file</h2>
+      <p class="hint" id="s-vault" style="margin-top:0"></p>
+      <p class="hint">Without this file and its password, real details can't be put back. Keep a backup somewhere other than this computer, such as an encrypted USB stick.</p>
+      <div class="row"><button class="btn" id="s-backup">Back up key file</button><span class="hint" id="s-backed"></span></div>
+      <h3 class="sub-h">Change password</h3>
+      <div class="row" style="margin-top:8px; flex-wrap:nowrap">
+        <input type="password" class="text" id="s-old" placeholder="Current password">
+        <input type="password" class="text" id="s-new" placeholder="New password, 8+ characters">
+        <button class="btn" id="s-pw" style="flex:none">Change</button>
+      </div>
+      <p class="hint" id="s-pw-msg"></p>
+    </div>
+    <div class="panel">
+      <h2>PDF &amp; photo reading</h2>
+      <p class="hint" style="margin-top:0">If PDFs or photos don't come out, run this check. It uses made-up test content, not client files.</p>
+      <div class="row"><button class="btn" id="s-check">Check PDF &amp; photo reading</button><span class="hint" id="s-check-msg"></span></div>
+      <div id="s-check-out" style="margin-top:12px"></div>
+    </div>
+  </section>
+  </main>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const api = () => window.pywebview.api;
+const TYPE_ORDER = ["PERSON", "DOB", "ADDRESS", "EMPLOYER", "TFN", "NINO", "LICENCE", "PASSPORT", "MEDICARE", "ACCOUNT", "CARD", "EMAIL", "PHONE"];
+const GROUP_HINT = {"Names": "Short names like Tom for Thomas get their own stand-in, so each comes back as written. A nickname it missed (Johno, Nick)? Add it below as Known as.", "Dates of birth": "Month and year are kept.", "Addresses": "The state, or UK, is kept.", "Employers": "Job titles are kept."};
+const GROUPS = {PERSON: "Names", DOB: "Dates of birth", ADDRESS: "Addresses", EMPLOYER: "Employers",
+  TFN: "ID and account numbers", NINO: "ID and account numbers", LICENCE: "ID and account numbers", PASSPORT: "ID and account numbers", MEDICARE: "ID and account numbers",
+  ACCOUNT: "ID and account numbers", CARD: "ID and account numbers", EMAIL: "Email and phone", PHONE: "Email and phone"};
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+let state = {deid: [], reid: [], review: null, added: [], lastOut: null, reidOut: null, dropTarget: null};
+
+function show(view) {
+  document.querySelectorAll(".view").forEach((v) => v.hidden = v.id !== "v-" + view);
+  $("#app").classList.toggle("locked", view === "lock");
+  const top = {review: "deid", "deid-done": "deid"}[view] || view;
+  document.querySelectorAll("#nav button").forEach((b) => b.setAttribute("aria-current", b.dataset.go === top ? "page" : "false"));
+  if (view === "reid") reidStep(1);
+  state.dropTarget = view === "deid" ? "deid" : view === "reid" ? "reid" : null;
+  if (view === "clients") loadClients();
+  if (view === "settings") loadSettings();
+  if (view === "reid") loadClientOptions();
+  if (view === "home" && !$("#nav").hidden) refreshBackup();
+  window.scrollTo(0, 0);
+}
+document.addEventListener("click", (e) => {
+  const go = e.target.closest("[data-go]");
+  if (go) show(go.dataset.go);
+});
+
+function progress(el, on, msg, frac) {
+  el.hidden = !on;
+  const bar = el.querySelector(".bar");
+  bar.classList.toggle("indeterminate", frac == null);
+  bar.querySelector("i").style.width = frac == null ? "" : Math.round(frac * 100) + "%";
+  el.querySelector("p").textContent = msg || "";
+}
+let activeProgress = null;
+
+// ---- events from Python ----
+window.onEvent = (event, data) => {
+  if (event === "progress" && activeProgress) progress(activeProgress, true, data.msg, data.frac);
+  if (event === "dropped") { if (state.dropTarget) addChosen(state.dropTarget, data); }
+  if (event === "scan_done") onScanDone(data);
+  if (event === "apply_done") onApplyDone(data);
+  if (event === "reid_done") onReidDone(data);
+};
+
+// ---- lock ----
+async function initLock() {
+  const st = await api().status();
+  if (st.unlocked) return enter();
+  const first = !st.exists;
+  $("#lock-title").textContent = first ? "Set a password" : "Unlock";
+  $("#lock-lead").textContent = first
+    ? "This password locks the key that links stand-in names to your real clients. Write it down somewhere safe, such as your paperwork book. Without it, real details can't be put back."
+    : "Enter the password for your client keys.";
+  $("#pw2-wrap").hidden = !first;
+  $("#lock-go").textContent = first ? "Set password" : "Unlock";
+  show("lock");
+  $("#pw1").focus();
+  const go = async () => {
+    const pw = $("#pw1").value;
+    let res;
+    if (first) {
+      if (pw !== $("#pw2").value) return lockErr("The two passwords don't match.");
+      res = await api().create_vault(pw);
+    } else {
+      $("#lock-go").disabled = true; $("#lock-go").textContent = "Unlocking…";
+      res = await api().unlock(pw);
+      $("#lock-go").disabled = false; $("#lock-go").textContent = "Unlock";
+    }
+    if (res.error) return lockErr(res.error);
+    if (res.notice) alert(res.notice);
+    enter();
+  };
+  $("#lock-go").onclick = go;
+  $("#pw1").onkeydown = $("#pw2").onkeydown = (e) => { if (e.key === "Enter") go(); };
+  for (const id of ["#pw1", "#pw2"]) $(id).onkeyup = (e) => { $("#caps").hidden = !(e.getModifierState && e.getModifierState("CapsLock")); };
+}
+function lockErr(msg) { const n = $("#lock-err"); n.hidden = false; n.querySelector("p").textContent = msg; }
+function enter() { $("#nav").hidden = false; show("home"); refreshBackup(); }
+// The sidebar dot shows whenever the key has changed since the last backup.
+// The full prompt shows at most once a day, then stays up for that session.
+let backupPromptOpen = false;
+async function refreshBackup() {
+  const b = await api().backup_status();
+  if (b.prompt && !backupPromptOpen) { backupPromptOpen = true; api().backup_prompted(); }
+  if (!b.needed) backupPromptOpen = false;
+  $("#backup-home").hidden = $("#backup-done").hidden = !(b.needed && backupPromptOpen);
+  const k = $("#keystat");
+  k.classList.toggle("need", b.needed);
+  k.toggleAttribute("data-backup", b.needed);
+  k.title = b.needed ? "Click to back up your key file" : "";
+  $("#keystat-text").textContent = b.needed ? "Back up your key file"
+    : b.last ? "Key backed up " + new Date(b.last * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short"})
+    : "Key file saved";
+}
+function reidStep(n) {
+  ["#rs1", "#rs2", "#rs3"].forEach((id, i) => {
+    const li = $(id);
+    li.classList.toggle("done", i + 1 < n);
+    if (i + 1 === n) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
+  });
+}
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-backup]");
+  if (!btn) return;
+  const r = await api().backup_key();
+  const msg = btn.parentElement.querySelector("[data-backup-msg]");
+  if (r.error) msg.textContent = r.error;
+  if (r.ok) { msg.textContent = "Saved to " + r.path + ". " + (r.note || "") + (r.warning ? " " + r.warning : ""); setTimeout(refreshBackup, 2500); }
+});
+
+// ---- choosing ----
+function addChosen(which, items) {
+  for (const it of items) if (!state[which].some((x) => x.path === it.path)) state[which].push(it);
+  renderChosen(which);
+}
+function renderChosen(which) {
+  const ul = $(`#${which}-chosen`);
+  ul.innerHTML = state[which].map((it, i) => `<li><span class="ico"><svg><use href="#i-${it.folder ? "folder" : "file"}"/></svg></span><span>${esc(it.name)}</span>
+    <span class="hint">${it.folder ? it.count + " document" + (it.count === 1 ? "" : "s") : ""}</span>
+    <button class="x" title="Remove" data-i="${i}" aria-label="Remove ${esc(it.name)}">×</button></li>`).join("");
+  ul.querySelectorAll(".x").forEach((b) => b.onclick = () => { state[which].splice(+b.dataset.i, 1); renderChosen(which); });
+  $(which === "deid" ? "#deid-scan" : "#reid-go").disabled = !state[which].length;
+}
+async function pick(which, folder) {
+  const paths = folder ? await api().pick_folder() : await api().pick_files(which);
+  if (paths && paths.length) addChosen(which, await api().describe(paths));
+}
+$("#deid-folder").onclick = () => pick("deid", true);
+$("#deid-files").onclick = () => pick("deid", false);
+$("#reid-folder").onclick = () => pick("reid", true);
+$("#reid-files").onclick = () => pick("reid", false);
+for (const id of ["deid-drop", "reid-drop"]) {
+  const el = document.getElementById(id);
+  el.addEventListener("dragover", (e) => { e.preventDefault(); el.classList.add("over"); });
+  el.addEventListener("dragleave", () => el.classList.remove("over"));
+  el.addEventListener("drop", () => el.classList.remove("over"));
+}
+
+// ---- scan / review ----
+async function startScan(newClient) {
+  $("#deid-scan").disabled = true;
+  activeProgress = $("#deid-progress");
+  progress(activeProgress, true, "Getting ready… the first scan takes a little longer.", null);
+  const r = await api().scan(state.deid.map((x) => x.path), !!newClient);
+  if (r.error) { alert(r.error); $("#deid-scan").disabled = false; }
+}
+$("#deid-scan").onclick = () => startScan(false);
+function onScanDone(data) {
+  progress($("#deid-progress"), false);
+  $("#deid-scan").disabled = false;
+  if (!data.ok) return alert("Something went wrong while reading the files:\n" + data.error);
+  state.review = data.result;
+  state.added = [];
+  $("#added").innerHTML = "";
+  loadAddTypes();
+  renderReview();
+  show("review");
+}
+async function loadAddTypes() {
+  const s = await api().get_settings();
+  const sel = $("#add-type");
+  sel.querySelectorAll("option[data-custom]").forEach((o) => o.remove());
+  const names = [...new Set([...(s.custom_fields || []).map((f) => f.name), ...(s.custom_terms || []).map((t) => t.name || "Other detail")])];
+  for (const n of names) {
+    const o = document.createElement("option");
+    o.value = "CUSTOM:" + n; o.textContent = n; o.dataset.custom = "1";
+    sel.appendChild(o);
+  }
+}
+function renderReview() {
+  const r = state.review;
+  const nFiles = r.files.filter((f) => !f.error).length;
+  $("#review-lead").innerHTML = r.existing_client
+    ? `These documents look like a client you've done before (<b>${esc(r.client)}</b>), so the same stand-in names are used. Untick anything that isn't personal. You can change any stand-in.`
+    : r.new_client
+      ? `Treated as a new client, so all stand-in names are new. Found in ${nFiles} document${nFiles === 1 ? "" : "s"}. Untick anything that isn't personal.`
+      : `Found in ${nFiles} document${nFiles === 1 ? "" : "s"}. Untick anything that isn't personal. You can change any stand-in.`;
+  if (r.existing_client) {
+    $("#review-lead").insertAdjacentHTML("beforeend",
+      `<span class="row" style="margin-top:8px"><button class="btn" id="not-same-client">No, this is a different client</button></span>`);
+    $("#not-same-client").onclick = () => { show("deid"); startScan(true); };
+  }
+  const notes = [];
+  const errs = r.files.filter((f) => f.error);
+  if (errs.length) notes.push(`<div class="note bad">${errs.map((f) => `<p><b>${esc(f.rel)}</b>: ${esc(f.error)}</p>`).join("")}</div>`);
+  if (r.skipped.length) notes.push(`<div class="note warn"><p><b>Not included:</b></p>${r.skipped.map((s) => `<p>${esc(s.rel)}: ${esc(s.reason)}</p>`).join("")}</div>`);
+  if (r.client_note) notes.push(`<div class="note warn"><p>${esc(r.client_note)}</p></div>`);
+  const fileNotes = r.files.flatMap((f) => (f.notes || []).map((n) => `${f.rel}: ${n}`));
+  if (fileNotes.length) notes.push(`<div class="note warn">${fileNotes.map((n) => `<p>${esc(n)}</p>`).join("")}</div>`);
+  if (!r.rows.length) notes.push(`<div class="note warn"><p>No personal details were found. If that's wrong, add them below.</p></div>`);
+  else if (!r.rows.some((x) => x.kind === "token")) notes.push(`<div class="note warn"><p><b>No client names were found.</b> If these notes use a first name only, or initials, add the name below under “Anything it missed?” before you save.</p></div>`);
+  $("#review-notes").innerHTML = notes.join("");
+
+  const groups = {};
+  r.rows.forEach((row, i) => { (groups[GROUPS[row.type] || row.type_label] ||= []).push([row, i]); });
+  const order = [...new Set([...TYPE_ORDER.map((t) => GROUPS[t]), ...Object.keys(groups)])];
+  $("#review-groups").innerHTML = order.filter((g) => groups[g]).map((g) => `
+    <div class="group"><h3>${esc(g)}<span class="n">${groups[g].length}</span></h3>${GROUP_HINT[g] ? `<p class="hint">${GROUP_HINT[g]}</p>` : ""}<div class="panel"><table>
+    ${groups[g].map(([row, i]) => `<tr data-i="${i}" class="${row.include ? "" : "off"}">
+      <td class="chk"><input type="checkbox" ${row.include ? "checked" : ""} aria-label="Remove ${esc(row.real)}"></td>
+      <td class="real"><span class="rt">${esc(row.real)}</span>${row.sure ? "" : '<span class="tag">Check</span>'}
+        <div class="meta">${esc(row.type_label)}${row.added ? ", added by you" : ""}${row.seen_as && row.seen_as.length ? ", seen as " + row.seen_as.map(esc).join(", ") : ""}${row.files.length ? ", in " + row.files.length + " file" + (row.files.length === 1 ? "" : "s") : ""}</div>
+        ${row.note ? `<div class="meta">${esc(row.note)}</div>` : ""}
+        ${!row.sure && row.context ? `<div class="meta">“…${esc(row.context)}…”</div>` : ""}</td>
+      <td class="arrow">→</td>
+      <td class="pseudo"><input value="${esc(row.pseudo)}" aria-label="Stand-in for ${esc(row.real)}"></td>
+    </tr>`).join("")}</table></div></div>`).join("");
+  $("#review-groups").querySelectorAll("tr[data-i]").forEach((tr) => {
+    const row = r.rows[+tr.dataset.i];
+    tr.querySelector("input[type=checkbox]").onchange = (e) => { row.include = e.target.checked; tr.classList.toggle("off", !row.include); updateApplyHint(); };
+    tr.querySelector(".pseudo input").oninput = (e) => {
+      // Rows sharing a stand-in stay together when one is edited.
+      const old = row.pseudo;
+      row.pseudo = e.target.value;
+      if (row.type !== "PERSON" || !old) return;
+      r.rows.forEach((o, j) => {
+        if (o !== row && o.type === "PERSON" && o.type_label === row.type_label && o.pseudo === old) {
+          o.pseudo = row.pseudo;
+          const inp = $("#review-groups").querySelector(`tr[data-i="${j}"] .pseudo input`);
+          if (inp) inp.value = row.pseudo;
+        }
+      });
+    };
+  });
+  renderAdded();
+  updateApplyHint();
+}
+function updateApplyHint() {
+  const n = state.review.rows.filter((r) => r.include).length;
+  const files = state.review.files.filter((f) => !f.error).length;
+  $("#apply-hint").textContent = `${n} detail${n === 1 ? "" : "s"} will be replaced in ${files} document${files === 1 ? "" : "s"}.`;
+}
+$("#add-go").onclick = async () => {
+  const text = $("#add-text").value.trim();
+  if (!text) return;
+  const res = await api().add_detail(state.review.job_id, $("#add-type").value, text);
+  if (res.error) return alert(res.error);
+  const rows = state.review.rows;
+  for (const nr of res.rows) {
+    const had = rows.find((x) => x.id === nr.id);
+    if (had) { had.include = true; had.added = true; } else rows.push(nr);
+  }
+  $("#add-text").value = "";
+  renderReview();
+  const nFiles = (x) => x.files.length ? `found in ${x.files.length} file${x.files.length === 1 ? "" : "s"}` : "not found in these files, check the spelling";
+  const missing = res.rows.filter((x) => !x.files.length);
+  $("#added").innerHTML = res.rows.length ? `<tr><td><div class="note ${missing.length ? "warn" : ""}"><p><b>Added.</b> ${res.rows.map((x) => `${esc(x.real)} will become <b>${esc(x.pseudo)}</b> (${nFiles(x)})`).join("; ")}.</p><p>It's in the Names list above, where you can change the stand-in.</p></div></td></tr>` : "";
+};
+$("#add-type").onchange = () => {
+  $("#add-text").placeholder = $("#add-type").value === "KNOWN" ? "e.g. Johno (or several: Nick, Johno)" : "e.g. Jasmine Ellison";
+};
+$("#add-text").onkeydown = (e) => { if (e.key === "Enter") $("#add-go").click(); };
+function renderAdded() {}
+$("#apply-go").onclick = async () => {
+  $("#apply-go").disabled = true;
+  activeProgress = $("#apply-progress");
+  progress(activeProgress, true, "Saving the key…", null);
+  const rows = state.review.rows.map((r) => ({id: r.id, include: r.include, pseudo: r.pseudo}));
+  const res = await api().apply(state.review.job_id, {rows, added: []});
+  if (res.error) { progress($("#apply-progress"), false); alert(res.error); $("#apply-go").disabled = false; }
+};
+function onApplyDone(data) {
+  progress($("#apply-progress"), false);
+  $("#apply-go").disabled = false;
+  if (!data.ok) return alert("Something went wrong while writing the copies:\n" + data.error);
+  const r = data.result;
+  state.lastOut = r.out_dir;
+  state.deid = []; renderChosen("deid");
+  const checks = r.files.filter((f) => f.status !== "ok");
+  $("#done-title").textContent = checks.length ? "Done, with some things to check" : "Done";
+  $("#done-lead").innerHTML = `This client is now called <b>${esc(r.client)}</b> in the copies. Upload the files in the de-identified folder to Claude. The key that links them back is saved on this computer, not in that folder.`;
+  $("#done-notes").innerHTML = checks.length
+    ? `<div class="note warn"><p>Open the files marked in amber and look for the details listed. If any are real, run the client again and add them under “Anything it missed?”.</p></div>` : "";
+  $("#done-list").innerHTML = r.files.map((f) => `<li><span class="dot ${f.status}"></span><div>
+    <div class="name">${esc(f.out || f.in)}</div>
+    <div class="sub">${f.status === "error" ? esc(f.error)
+      : `${f.replacements} change${f.replacements === 1 ? "" : "s"}${f.images_changed ? `, ${f.images_changed} picture${f.images_changed === 1 ? "" : "s"} edited` : ""}`}
+      ${f.leftovers && f.leftovers.length ? `<br>Still contains: ${f.leftovers.map(esc).join(", ")}` : ""}
+      ${(f.warnings || []).map((w) => "<br>" + esc(w)).join("")}</div></div></li>`).join("");
+  refreshBackup();
+  show("deid-done");
+}
+$("#done-open").onclick = () => state.lastOut && api().open_path(state.lastOut);
+
+// ---- re-identify ----
+// Nothing is put back until the adviser has confirmed the client for every file.
+let reidPlan = null;
+function loadClientOptions() { $("#reid-confirm").hidden = true; reidPlan = null; }
+const clientName = (c) => c.real ? `${c.real} (shown as ${c.label})` : c.label;
+$("#reid-go").onclick = async () => {
+  $("#reid-go").disabled = true;
+  $("#reid-result").hidden = true;
+  reidPlan = await api().preview_reid(state.reid.map((x) => x.path));
+  $("#reid-go").disabled = false;
+  const p = reidPlan;
+  const notes = [];
+  if (p.skipped.length) notes.push(`<div class="note warn">${p.skipped.map((s) => `<p>${esc(s.rel)}: ${esc(s.reason)}</p>`).join("")}</div>`);
+  if (!p.clients.length) notes.push(`<div class="note bad"><p>There are no saved clients yet. Remove details from a client's documents first.</p></div>`);
+  $("#reid-confirm-notes").innerHTML = notes.join("");
+  $("#reid-table").innerHTML = `<tr><th>Document</th><th>Client</th></tr>` + p.files.map((f, i) => {
+    const opts = `<option value="">Choose a client…</option>` + p.clients.map((c) =>
+      `<option value="${esc(c.id)}" ${c.id === f.best ? "selected" : ""}>${esc(clientName(c))}</option>`).join("");
+    const warn = f.error ? esc(f.error)
+      : !f.best ? "No stand-in names found. Choose the client, or skip this file."
+      : f.unsure ? "Mentions more than one client. Make sure this is the right one." : "";
+    return `<tr><td class="real">${esc(f.rel)}${warn ? `<div class="meta" style="color:var(--warn)">${warn}</div>` : ""}</td>
+      <td class="pseudo"><select data-i="${i}" ${f.error ? "disabled" : ""} style="width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)">${opts}</select></td></tr>`;
+  }).join("");
+  $("#reid-table").querySelectorAll("select").forEach((sel) => sel.onchange = () => { reidPlan.files[+sel.dataset.i].best = sel.value || null; updateReidApply(); });
+  $("#reid-checked").checked = false;
+  $("#reid-confirm").hidden = false;
+  reidStep(2);
+  updateReidApply();
+  $("#reid-confirm").scrollIntoView({behavior: "smooth"});
+};
+function updateReidApply() {
+  const any = reidPlan && reidPlan.files.some((f) => f.best && !f.error);
+  $("#reid-apply").disabled = !(any && $("#reid-checked").checked);
+}
+$("#reid-checked").onchange = updateReidApply;
+$("#reid-apply").onclick = async () => {
+  $("#reid-apply").disabled = true;
+  activeProgress = $("#reid-progress");
+  progress(activeProgress, true, "Working…", null);
+  const choices = {};
+  reidPlan.files.forEach((f) => { if (f.best && !f.error) choices[f.path] = f.best; });
+  const r = await api().reidentify(reidPlan.files.map((f) => f.path), choices);
+  if (r.error) { progress($("#reid-progress"), false); alert(r.error); updateReidApply(); }
+};
+function onReidDone(data) {
+  progress($("#reid-progress"), false);
+  $("#reid-confirm").hidden = true;
+  if (!data.ok) return alert("Something went wrong:\n" + data.error);
+  const r = data.result;
+  const ok = r.files.find((f) => f.out_dir);
+  state.reidOut = ok ? ok.out_dir : null;
+  $("#reid-open").hidden = !state.reidOut;
+  const notes = [];
+  if (r.skipped.length) notes.push(`<div class="note warn">${r.skipped.map((s) => `<p>${esc(s.rel)}: ${esc(s.reason)}</p>`).join("")}</div>`);
+  $("#reid-notes").innerHTML = notes.join("");
+  $("#reid-list").innerHTML = r.files.map((f) => `<li><span class="dot ${f.status}"></span><div>
+    <div class="name">${esc(f.in)}</div>
+    <div class="sub">${f.status === "error" ? esc(f.error)
+      : `${f.replacements} detail${f.replacements === 1 ? "" : "s"} put back for ${esc(f.client)}`}
+      ${(f.warnings || []).map((w) => "<br>" + esc(w)).join("")}</div></div></li>`).join("");
+  $("#reid-result").hidden = false;
+  reidStep(3);
+  state.reid = []; renderChosen("reid");
+}
+$("#reid-open").onclick = () => state.reidOut && api().open_path(state.reidOut);
+
+// ---- clients ----
+async function loadClients() {
+  const list = await api().clients();
+  $("#key-panel").hidden = true;
+  $("#client-table").innerHTML = list.length
+    ? `<tr><th>Stand-in name</th><th>Last used</th><th></th></tr>` + list.map((c) => `<tr>
+      <td class="real"><span class="chip">${esc(c.label)}</span><div class="meta">${c.people} name${c.people === 1 ? "" : "s"} and ${c.items} other detail${c.items === 1 ? "" : "s"}</div></td>
+      <td>${new Date(c.updated * 1000).toLocaleDateString()}</td>
+      <td style="text-align:right"><button class="btn" data-key="${esc(c.id)}">Show key</button></td></tr>`).join("")
+    : `<tr><td class="hint">No clients yet.</td></tr>`;
+  $("#client-table").querySelectorAll("[data-key]").forEach((b) => b.onclick = () => showKey(b.dataset.key));
+}
+async function showKey(id) {
+  const k = await api().client_key(id);
+  $("#key-title").textContent = k.label;
+  $("#key-sources").textContent = k.sources.length ? "From: " + k.sources.join(", ") : "";
+  $("#key-table").innerHTML = `<tr><th>Type</th><th>Real</th><th>Stand-in</th></tr>` +
+    k.rows.map((r) => `<tr><td>${esc(r.type)}</td><td class="real">${esc(r.real)}</td><td><span class="chip">${esc(r.pseudo)}</span></td></tr>`).join("");
+  $("#key-panel").hidden = false;
+  $("#key-remove").onclick = async () => {
+    if (!confirm(`Remove the key for ${k.label}? Documents for this client can't have their details put back afterwards.`)) return;
+    await api().remove_client(id);
+    loadClients();
+  };
+}
+
+// ---- settings ----
+let custom = {fields: [], terms: []};
+function renderCustom() {
+  $("#s-terms").innerHTML = custom.terms.length ? `<tr><th>Text to remove</th><th>What is it? (shown as the stand-in)</th><th></th></tr>` +
+    custom.terms.map((t, i) => `<tr><td><input data-k="terms" data-i="${i}" data-f="text" value="${esc(t.text)}" placeholder="e.g. Black Family Trust"></td>
+      <td><input data-k="terms" data-i="${i}" data-f="name" value="${esc(t.name)}" placeholder="e.g. Trust"></td>
+      <td class="del"><button class="btn" data-del-k="terms" data-i="${i}" aria-label="Remove">×</button></td></tr>`).join("") : "";
+  $("#s-fields").innerHTML = custom.fields.length ? `<tr><th>Kind of detail</th><th>Labels it appears after</th><th></th></tr>` +
+    custom.fields.map((f, i) => `<tr><td><input data-k="fields" data-i="${i}" data-f="name" value="${esc(f.name)}" placeholder="e.g. Super member number"></td>
+      <td><input data-k="fields" data-i="${i}" data-f="labels" value="${esc((f.labels || []).join(", "))}" placeholder="e.g. Member No, Member number"></td>
+      <td class="del"><button class="btn" data-del-k="fields" data-i="${i}" aria-label="Remove">×</button></td></tr>`).join("") : "";
+  document.querySelectorAll("table.edit input").forEach((inp) => inp.oninput = () => {
+    const row = custom[inp.dataset.k][+inp.dataset.i];
+    row[inp.dataset.f] = inp.dataset.f === "labels" ? inp.value.split(",").map((x) => x.trim()) : inp.value;
+  });
+  document.querySelectorAll("[data-del-k]").forEach((b) => b.onclick = () => { custom[b.dataset.delK].splice(+b.dataset.i, 1); renderCustom(); });
+}
+$("#s-term-add").onclick = () => { custom.terms.push({text: "", name: ""}); renderCustom(); };
+$("#s-field-add").onclick = () => { custom.fields.push({name: "", labels: []}); renderCustom(); };
+async function saveAll(msgEl) {
+  const r = await api().save_settings({output_dir: $("#s-out").value, reid_output_dir: $("#s-reid").value,
+                                       claude_dir: $("#s-claude").value, allow: $("#s-allow").value,
+                                       custom_fields: custom.fields, custom_terms: custom.terms});
+  if (r.error) { msgEl.textContent = "Not saved. " + r.error; return; }
+  const s = await api().get_settings();
+  custom = {fields: s.custom_fields, terms: s.custom_terms};
+  renderCustom();
+  msgEl.textContent = ["Saved. Used from the next run."].concat(r.warnings || []).join(" ");
+}
+$("#s-save2").onclick = () => saveAll($("#s-saved2"));
+async function loadSettings() {
+  const s = await api().get_settings();
+  custom = {fields: s.custom_fields || [], terms: s.custom_terms || []};
+  renderCustom();
+  $("#s-saved2").textContent = "";
+  $("#s-out").value = s.output_dir; $("#s-reid").value = s.reid_output_dir; $("#s-claude").value = s.claude_dir || ""; $("#s-allow").value = s.allow;
+  $("#s-vault").textContent = "Stored at: " + s.vault_path;
+  $("#s-saved").textContent = ""; $("#s-backed").textContent = ""; $("#s-pw-msg").textContent = "";
+}
+$("#s-save").onclick = () => saveAll($("#s-saved"));
+$("#s-backup").onclick = async () => {
+  const r = await api().backup_key();
+  if (r.error) $("#s-backed").textContent = r.error;
+  if (r.ok) { $("#s-backed").textContent = "Saved to " + r.path + ". " + (r.note || "") + (r.warning ? " " + r.warning : ""); refreshBackup(); }
+};
+$("#s-pw").onclick = async () => {
+  const r = await api().change_password($("#s-old").value, $("#s-new").value);
+  $("#s-pw-msg").textContent = r.error || "Password changed. Write the new one down.";
+  if (!r.error) { $("#s-old").value = ""; $("#s-new").value = ""; }
+};
+
+$("#s-check").onclick = async () => {
+  const btn = $("#s-check"); btn.disabled = true;
+  $("#s-check-msg").textContent = "Checking, this can take up to a minute…"; $("#s-check-out").innerHTML = "";
+  try {
+    const r = await api().self_check();
+    const rows = (r.steps || []).map((x) => `<p>${x.ok ? "✓" : "✗"} <b>${esc(x.what)}</b>${x.ok ? "" : `<br><span style="font-family:monospace;font-size:12px">${esc(x.detail)}</span>`}</p>`).join("");
+    $("#s-check-out").innerHTML = `<div class="note ${r.ok ? "ok" : "bad"}"><p><b>${esc(r.summary)}</b></p>${rows}`
+      + (r.ok ? "" : `<p style="margin-top:10px">The full details are also saved in app.log. <button class="btn" id="s-log">Open log folder</button></p><p class="hint">${esc(r.info)}</p>`) + `</div>`;
+    const lb = $("#s-log"); if (lb) lb.onclick = () => api().open_path(r.log_dir);
+    $("#s-check-msg").textContent = "";
+  } catch (e) { $("#s-check-msg").textContent = "The check couldn't run: " + e; }
+  btn.disabled = false;
+};
+
+window.addEventListener("pywebviewready", initLock);
+</script>
+</body>
+</html>

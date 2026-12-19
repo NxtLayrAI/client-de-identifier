@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+tests/_out/
+tests/fixtures/
+*.vault
+.DS_Store
+dist/
+build/
+build.log
